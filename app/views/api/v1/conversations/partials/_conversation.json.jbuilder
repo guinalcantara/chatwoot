@@ -3,8 +3,12 @@
 # Everywhere else we use conversation builder in partials folder
 
 json.meta do
-  json.sender do
-    json.partial! 'api/v1/models/contact', formats: [:json], resource: conversation.contact
+  if conversation.contact
+    json.sender do
+      json.partial! 'api/v1/models/contact', formats: [:json], resource: conversation.contact
+    end
+  else
+    json.sender({})
   end
   json.channel conversation.inbox.try(:channel_type)
   if conversation.assigned_entity.is_a?(AgentBot)
@@ -28,15 +32,8 @@ json.meta do
 end
 
 json.id conversation.display_id
-# The dashboard seeds the message thread from this array and then paginates BACKWARD
-# by id (before: messages[0].id). Keep the seed as the chronologically latest message,
-# but add an id tiebreaker: without it, same-second siblings (e.g. the input_csat survey
-# created alongside activity messages during an auto-resolve burst) could resolve to a
-# lower-id activity, and backward pagination would then never load the higher-id survey.
-account_messages = conversation.messages.where(account_id: conversation.account_id)
-last_message = account_messages
-               .includes([{ attachments: [{ file_attachment: [:blob] }] }])
-               .reorder(created_at: :desc, id: :desc).first
+message_summary = conversation.message_summary
+last_message = message_summary.last_message
 if last_message.blank?
   json.messages []
 else
@@ -61,12 +58,13 @@ json.created_at conversation.created_at.to_i
 json.updated_at conversation.updated_at.to_f
 json.timestamp conversation.last_activity_at.to_i
 json.first_reply_created_at conversation.first_reply_created_at.to_i
-json.unread_count conversation.unread_incoming_messages.count
-last_non_activity_message = account_messages.non_activity_messages.first
-json.last_non_activity_message last_non_activity_message.try(:push_event_data)
+json.unread_count message_summary.unread_count
+json.last_non_activity_message message_summary.last_non_activity_message.try(:push_event_data)
 
+# Fork: a private note must not move the list timestamp; fall back to the latest chat message.
+last_non_activity_message = message_summary.last_non_activity_message
 last_message_at = if last_non_activity_message&.private?
-                    account_messages.chat.reorder(created_at: :desc, id: :desc).pick(:created_at)
+                    conversation.messages.chat.reorder(created_at: :desc, id: :desc).pick(:created_at)
                   else
                     last_non_activity_message&.created_at
                   end
